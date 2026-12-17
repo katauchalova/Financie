@@ -58,6 +58,17 @@
   .kw{font-size:12px; color:var(--dim); flex:1; min-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
   .tag{font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:6px; padding:2px 7px;}
   input[type=color]{width:42px; height:38px; background:var(--card2); border:1px solid var(--line); border-radius:9px; padding:3px; cursor:pointer;}
+  .catrow.over{border-color:#E5735F88; background:#E5735F0F;}
+  .bud{font-size:11.5px; flex-shrink:0; white-space:nowrap;}
+  @media (max-width:560px){
+    .catrow{flex-wrap:wrap;}
+    .catrow .bud{order:10; flex-basis:100%; padding-left:21px;}
+    .catrow .budof{display:none;}
+  }
+  @media (min-width:561px){ .catrow .budm{display:none;} }
+  .budwarn{background:#E5735F14; border:1px solid #E5735F55; border-radius:12px; padding:10px 14px; margin-bottom:14px; font-size:13.5px; line-height:1.6;}
+  .budwarn b{color:var(--red);}
+  input[type=number]{background:var(--card2); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:9px 12px; font-size:14px; font-family:inherit;}
   .empty{background:var(--card); border:1px solid var(--line); border-radius:18px; padding:38px 20px; text-align:center;}
   .fade{animation:fi .3s ease;}
   @keyframes fi{from{opacity:0; transform:translateY(4px);} to{opacity:1; transform:none;}}
@@ -124,6 +135,14 @@ const fmt = n => new Intl.NumberFormat("sk-SK",{minimumFractionDigits:2,maximumF
 const MN = ["január","február","marec","apríl","máj","jún","júl","august","september","október","november","december"];
 const mLabel = ym => MN[+ym.slice(5,7)-1]+" "+ym.slice(0,4);
 const esc = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+/* rozpočet: mesačný limit kategórie v €, uložený ako cat.budget (0/chýba = bez limitu) */
+const budgetOf = c => (c && c.type==="expense" && c.budget>0) ? c.budget : 0;
+function budgetState(sum, budget){
+  if(!budget) return null;
+  const pct = sum/budget*100;
+  return {pct, left:budget-sum, level: pct>100 ? "over" : pct>=80 ? "near" : "ok"};
+}
 
 function parseDate(v){
   if(v==null) return null;
@@ -268,6 +287,11 @@ window.act = {
     c.name = nm || c.name;
     c.color = document.getElementById("ecColor").value;
     c.keywords = document.getElementById("ecKw").value.split(",").map(k=>k.trim().toLowerCase()).filter(Boolean);
+    const bEl = document.getElementById("ecBudget");
+    if(bEl){
+      const b = parseFloat(bEl.value.replace(/\s/g,"").replace(",","."));
+      if(b>0) c.budget = Math.round(b*100)/100; else delete c.budget;
+    }
     editingId=null; save(); render();
   },
   cancelEdit(){ editingId=null; render(); },
@@ -305,7 +329,10 @@ function render(){
     if(t.amount>0) income+=t.amount;
     else { expense+=-t.amount; byCat[c.id]=(byCat[c.id]||0)+-t.amount; }
   }
-  const list = Object.entries(byCat).map(([id,sum])=>({c:byId[id],sum,count:mtx.filter(t=>t.catId===id&&t.amount<0).length})).sort((a,b)=>b.sum-a.sum);
+  for(const c of cats) if(budgetOf(c) && !(c.id in byCat)) byCat[c.id]=0;
+  const list = Object.entries(byCat).map(([id,sum])=>({c:byId[id],sum,count:mtx.filter(t=>t.catId===id&&t.amount<0).length,bs:budgetState(sum,budgetOf(byId[id]))})).sort((a,b)=>b.sum-a.sum);
+  const overList = list.filter(x=>x.bs&&x.bs.level==="over");
+  const maxSum = list.length && list[0].sum>0 ? list[0].sum : 1;
   const saldo = income-expense;
 
   const emptyHtml = `<div class="empty fade">
@@ -320,15 +347,17 @@ function render(){
         ${[["Príjmy",income,"var(--green)"],["Výdavky",expense,"var(--red)"],["Rozdiel",saldo,saldo>=0?"var(--green)":"var(--red)"],["Presuny na sporenie",-transfer,"var(--amber)"]]
           .map(([l,v,c])=>`<div class="kcard"><div class="l">${l}</div><div class="v num" style="color:${c}">${fmt(v)}</div></div>`).join("")}
       </div>
-      ${expense>0?`<div class="ribbon">${list.map(({c,sum})=>`<div title="${esc(c.name)}: ${fmt(sum)}" style="width:${sum/expense*100}%;background:${c.color}" onclick="act.filter('${c.id}')"></div>`).join("")}</div>
+      ${overList.length?`<div class="budwarn" role="alert">⚠️ <b>Prekročený rozpočet</b> v ${mLabel(month)}: ${overList.map(({c,bs})=>`${esc(c.name)} <span class="num">(+${fmt(-bs.left)})</span>`).join(", ")}</div>`:""}
+      ${expense>0?`<div class="ribbon">${list.filter(x=>x.sum>0).map(({c,sum})=>`<div title="${esc(c.name)}: ${fmt(sum)}" style="width:${sum/expense*100}%;background:${c.color}" onclick="act.filter('${c.id}')"></div>`).join("")}</div>
       <div class="hint">Klikni na farbu alebo kategóriu a uvidíš jej transakcie.</div>`:""}
-      ${list.map(({c,sum,count})=>`<button class="catrow" onclick="act.filter('${c.id}')">
+      ${list.map(({c,sum,count,bs})=>`<button class="catrow ${bs&&bs.level==="over"?"over":""}" onclick="act.filter('${c.id}')">
         <span class="dot" style="background:${c.color}"></span>
         <span style="font-weight:600;flex-shrink:0">${esc(c.name)}</span>
         <span style="font-size:12px;color:var(--dim);flex-shrink:0">${count}×</span>
-        <span class="bar"><div style="width:${sum/list[0].sum*100}%;background:${c.color}"></div></span>
-        <span class="num" style="font-weight:600;flex-shrink:0">${fmt(sum)}</span>
-        <span class="num" style="font-size:12px;color:var(--dim);width:40px;text-align:right;flex-shrink:0">${(sum/expense*100).toFixed(0)} %</span>
+        <span class="bar"><div style="width:${sum/maxSum*100}%;background:${c.color}"></div></span>
+        ${bs?`<span class="bud num" style="color:${bs.level==="over"?"var(--red)":bs.level==="near"?"var(--amber)":"var(--dim)"}" title="Rozpočet ${fmt(budgetOf(c))}: ${bs.pct.toFixed(0)} % minutých">${bs.level==="over"?`⚠️ o ${fmt(-bs.left)} viac`:`zostáva ${fmt(bs.left)}`}<span class="budm"> z ${fmt(budgetOf(c))}</span></span>`:""}
+        <span class="num" style="font-weight:600;flex-shrink:0">${fmt(sum)}${bs?`<span class="budof" style="font-weight:400;color:var(--dim)"> / ${fmt(budgetOf(c))}</span>`:""}</span>
+        <span class="num" style="font-size:12px;color:var(--dim);width:40px;text-align:right;flex-shrink:0">${expense>0?(sum/expense*100).toFixed(0):0} %</span>
       </button>`).join("")}
     </div>`;
   }
@@ -369,6 +398,8 @@ function render(){
             <input type="color" id="ecColor" value="${c.color}">
           </div>
           <input type="text" id="ecKw" value="${esc(c.keywords.join(", "))}" placeholder="kľúčové slová oddelené čiarkou" style="width:100%;margin-bottom:8px;font-size:13px;">
+          ${c.type==="expense"?`<label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:13px;color:var(--dim);">Mesačný rozpočet (€)
+            <input type="number" id="ecBudget" min="0" step="any" inputmode="decimal" value="${c.budget>0?c.budget:""}" placeholder="bez limitu" style="width:130px;font-size:13px;"></label>`:""}
           <div style="display:flex;gap:8px;">
             <button class="primary" style="background:var(--green);padding:8px 14px;font-size:13px;" onclick="act.saveEdit('${c.id}')">✓ Uložiť</button>
             <button class="ghost" onclick="act.cancelEdit()">Zrušiť</button>
@@ -376,6 +407,7 @@ function render(){
         </div>` : `<div class="catedit"><div class="row">
           <span class="dot" style="background:${c.color}"></span>
           <span style="font-weight:600;font-size:14px;">${esc(c.name)}</span>
+          ${budgetOf(c)?`<span class="tag num">rozpočet ${fmt(c.budget)}</span>`:""}
           ${c.type!=="expense"?`<span class="tag">${c.type==="income"?"príjem":"presuny – mimo výdavkov"}</span>`:""}
           <span class="kw">${c.keywords.length?esc(c.keywords.join(", ")):"bez pravidiel"}</span>
           <button class="ico" onclick="act.edit('${c.id}')" aria-label="Upraviť">✏️</button>
