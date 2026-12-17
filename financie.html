@@ -117,8 +117,9 @@ const DEFAULT_CATS = [
  {id:"sport",name:"Šport",color:"#8CCB8C",type:"expense",keywords:["decathlon","sportisimo","intersport","exisport","plavaren","form factory","fitness"]},
  {id:"loteria",name:"Lotéria",color:"#D97F7F",type:"expense",keywords:["tipos","etipos","fortuna"]},
  {id:"dary",name:"Dary a priatelia",color:"#E0B0C8",type:"expense",keywords:["darcek","za baby","cecko","zbierka","de paul"]},
+ {id:"hotovost",name:"Hotovosť z bankomatu",color:"#B8A27A",type:"expense",keywords:["bankomat","atm","vyber hotovosti","vyber z bankomatu"]},
  {id:"prijem",name:"Príjem",color:"#6FCF97",type:"income",keywords:[]},
- {id:"presuny",name:"Sporenie a presuny",color:"#8899AA",type:"transfer",keywords:["mbank","fio","sporenie","saving","vklad","invest","revolut","bankomat","kunova"]},
+ {id:"presuny",name:"Sporenie a presuny",color:"#8899AA",type:"transfer",keywords:["mbank","fio","sporenie","saving","vklad","invest","revolut","kunova"]},
  {id:"nezaradene",name:"Nezaradené",color:"#5E6A7A",type:"expense",keywords:[]},
 ];
 
@@ -139,47 +140,89 @@ function save(){
 const fmt = n => new Intl.NumberFormat("sk-SK",{minimumFractionDigits:2,maximumFractionDigits:2}).format(n)+" €";
 const MN = ["január","február","marec","apríl","máj","jún","júl","august","september","október","november","december"];
 const mLabel = ym => MN[+ym.slice(5,7)-1]+" "+ym.slice(0,4);
+const jsArg = v => esc(JSON.stringify(String(v)));
 const esc = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// malé písmená bez diakritiky: "Dátum" -> "datum", "Reštaurácia" -> "restauracia"
+const norm = s => String(s??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
 
 function parseDate(v){
   if(v==null) return null;
   if(typeof v==="number" && v>20000 && v<60000){ return new Date(Math.round((v-25569)*86400*1000)).toISOString().slice(0,10); }
   const s = String(v).trim();
-  let m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  let m = s.match(/^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/);
   if(m) return `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
   m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if(m) return `${m[1]}-${m[2]}-${m[3]}`;
   return null;
 }
+// zvládne "1234,56", "1.234,56", "1 234,56", "1,234.56", "-12,50 €", "12,50-"
 function parseAmount(v){
   if(v==null||v==="") return null;
   if(typeof v==="number") return v;
-  const n = parseFloat(String(v).replace(/\s/g,"").replace(",","."));
-  return isNaN(n)?null:n;
+  let s = String(v).replace(/[\s\u00a0\u202f']/g,"").replace(/[^\d.,+\-()]/g,"");
+  let neg = false;
+  if(/^\(.*\)$/.test(s)){ neg=true; s=s.slice(1,-1); }
+  if(/-$/.test(s)){ neg=true; s=s.slice(0,-1); }
+  if(s.startsWith("-")){ neg=!neg; s=s.slice(1); } else if(s.startsWith("+")) s=s.slice(1);
+  if(!/^[\d.,]+$/.test(s)) return null;
+  const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
+  if(lc>=0 && ld>=0){
+    // posledný oddeľovač je desatinný, druhý sú tisícky
+    s = lc>ld ? s.replace(/\./g,"").replace(",",".") : s.replace(/,/g,"");
+  } else if(lc>=0){
+    s = (s.match(/,/g).length>1) ? s.replace(/,/g,"") : s.replace(",",".");
+  } else if(ld>=0 && s.match(/\./g).length>1){
+    s = s.replace(/\./g,"");
+  }
+  const n = parseFloat(s);
+  return isNaN(n)?null:(neg?-n:n);
+}
+// kľúčové slovo sedí len od začiatku slova; krátke (≤3 znaky) alebo s medzerou na konci len ako celé slovo
+// ("bar" nezachytí "barber", "pub" nezachytí "public", "ski" nezachytí "slovenski")
+const kwCache = new Map();
+function kwMatch(desc, k){
+  if(!k) return false;
+  let re = kwCache.get(k);
+  if(!re){
+    const t = norm(k).trim();
+    if(!t){ kwCache.set(k, re=/$^/); return false; }
+    const whole = t.length<=3 || /\s$/.test(k);
+    const body = t.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+    re = new RegExp(`(?:^|[^a-z0-9])${body}${whole?"(?![a-z0-9])":""}`);
+    kwCache.set(k, re);
+  }
+  return re.test(desc);
 }
 function catFor(desc, amount){
-  const d = (desc||"").toLowerCase();
-  const tr = cats.find(c=>c.type==="transfer" && c.keywords.some(k=>k && d.includes(k.toLowerCase())));
+  const d = norm(desc);
+  const tr = cats.find(c=>c.type==="transfer" && c.keywords.some(k=>kwMatch(d,k)));
   if(tr) return tr.id;
   for(const c of cats){
     if(c.type==="transfer"||c.id==="nezaradene") continue;
-    if(c.keywords.some(k=>k && d.includes(k.toLowerCase()))) return c.id;
+    if(c.keywords.some(k=>kwMatch(d,k))) return c.id;
   }
   if(amount>0){ const i = cats.find(c=>c.type==="income"); if(i) return i.id; }
   return "nezaradene";
 }
+let idSeq = 0;
+const newId = () => "t"+Date.now().toString(36)+"_"+(idSeq++).toString(36)+Math.random().toString(36).slice(2,6);
+
 function rowsToTx(rows){
   let head=-1, ci={};
+  const find = (cells, ...keys) => cells.findIndex(c=>keys.some(k=>c.includes(k)));
   for(let i=0;i<Math.min(rows.length,25);i++){
-    const cells = rows[i].map(c=>String(c||"").toLowerCase());
-    const di=cells.findIndex(c=>c.includes("datum")), si=cells.findIndex(c=>c.includes("suma"));
+    const cells = (rows[i]||[]).map(c=>norm(c).trim());
+    const di=find(cells,"datum","date"), si=find(cells,"suma","ciastka","amount");
     if(di>=0&&si>=0){
       head=i;
       ci={date:di,amount:si,
-        name:cells.findIndex(c=>c.includes("nazov protistrany")),
-        info:cells.findIndex(c=>c.includes("informacia")),
-        extra:cells.findIndex(c=>c.includes("doplnujuce")),
-        type:cells.findIndex(c=>c.includes("typ"))};
+        name:find(cells,"nazov protistrany"),
+        info:find(cells,"informacia"),
+        extra:find(cells,"doplnujuce"),
+        type:find(cells,"typ")};
+      // neznámy formát: popis zo všetkých ostatných stĺpcov
+      if(ci.name<0&&ci.info<0&&ci.extra<0&&ci.type<0) ci.rest=cells.map((_,j)=>j).filter(j=>j!==di&&j!==si);
       break;
     }
   }
@@ -189,18 +232,79 @@ function rowsToTx(rows){
     let date,amount,desc;
     if(head>=0){
       date=parseDate(r[ci.date]); amount=parseAmount(r[ci.amount]);
-      const extra = ci.extra>=0?String(r[ci.extra]||""):"";
+      const extra = ci.extra>=0?String(r[ci.extra]??""):"";
       const pl = extra.match(/Miesto:\s*(.+)/);
       desc = pl ? pl[1].trim()
-        : [ci.name>=0?r[ci.name]:"", ci.info>=0?r[ci.info]:"", ci.type>=0?r[ci.type]:""].filter(Boolean).join(" · ").trim();
+        : ci.rest ? ci.rest.map(j=>String(r[j]??"").trim()).filter(Boolean).join(" · ")
+        : [ci.name>=0?r[ci.name]:"", ci.info>=0?r[ci.info]:"", ci.type>=0?r[ci.type]:""].map(x=>String(x??"").trim()).filter(Boolean).join(" · ");
     } else {
-      date=parseDate(r[0]); amount=parseAmount(r[1]); desc=r.slice(2).filter(Boolean).join(" · ");
+      date=parseDate(r[0]); amount=parseAmount(r[1]); desc=r.slice(2).map(x=>String(x??"").trim()).filter(Boolean).join(" · ");
     }
     if(!date||amount==null||amount===0) continue;
-    out.push({id:`${date}_${amount}_${(desc||"").slice(0,30)}_${i}`, date, amount, desc:desc||"(bez popisu)", catId:catFor(desc,amount)});
+    desc = String(desc||"").replace(/\s+/g," ").trim();
+    out.push({id:newId(), date, amount, desc:desc||"(bez popisu)", catId:catFor(desc,amount)});
   }
   return out;
 }
+
+/* CSV podľa RFC 4180: úvodzovky, zdvojené "" a zalomenia riadkov v úvodzovkách */
+function parseCSV(text, delim){
+  const rows=[]; let row=[], f="", q=false;
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(q){
+      if(ch==='"'){ if(text[i+1]==='"'){ f+='"'; i++; } else q=false; }
+      else f+=ch;
+    } else if(ch==='"' && f==="") q=true;
+    else if(ch===delim){ row.push(f); f=""; }
+    else if(ch==="\n"||ch==="\r"){
+      if(ch==="\r" && text[i+1]==="\n") i++;
+      row.push(f); rows.push(row); row=[]; f="";
+    } else f+=ch;
+  }
+  if(f!==""||row.length){ row.push(f); rows.push(row); }
+  return rows;
+}
+// oddeľovač = ten, ktorý dá v prvých riadkoch najviac rovnako širokých stĺpcov
+function detectDelim(text){
+  const sample = text.split(/\r?\n/).filter(l=>l.trim()).slice(0,30).join("\n");
+  let best=";", bestScore=-1;
+  for(const d of [";","\t",","]){
+    const widths = parseCSV(sample,d).map(r=>r.length).filter(w=>w>1);
+    if(!widths.length) continue;
+    const counts={}; widths.forEach(w=>counts[w]=(counts[w]||0)+1);
+    const [w,n] = Object.entries(counts).sort((a,b)=>b[1]-a[1]||b[0]-a[0])[0];
+    const score = n*1000 + +w;
+    if(score>bestScore){ bestScore=score; best=d; }
+  }
+  return best;
+}
+// slovenské banky často exportujú vo windows-1250
+function decodeText(buf){
+  try { return new TextDecoder("utf-8",{fatal:true}).decode(buf).replace(/^\uFEFF/,""); }
+  catch(e){ return new TextDecoder("windows-1250").decode(buf); }
+}
+
+/* migrácia uložených dát */
+function migrate(fromBackup){
+  if(!Array.isArray(cats)||!Array.isArray(txs)) return;
+  // 1) výbery z bankomatu boli v "presuny" (mimo výdavkov) – sú to výdavky; raz, aby sa zmazaná kategória nevracala
+  if((fromBackup || !localStorage.getItem("fin:atm")) && !cats.some(c=>c.id==="hotovost")){
+    const pres = cats.find(c=>c.id==="presuny");
+    if(pres) pres.keywords = pres.keywords.filter(k=>k!=="bankomat");
+    const hot = structuredClone(DEFAULT_CATS.find(c=>c.id==="hotovost"));
+    const ni = cats.findIndex(c=>c.id==="prijem");
+    cats.splice(ni>=0?ni:cats.length-1, 0, hot);
+    const atm = /(?:^|[^a-z0-9])(bankomat|atm(?![a-z0-9])|vyber hotovosti)/;
+    txs.forEach(t=>{ if(t.catId==="presuny" && atm.test(norm(t.desc))) t.catId="hotovost"; });
+  }
+  // 2) staré id obsahovali popis a nemuseli byť unikátne – rovnaké id dostanú nové
+  const ids = new Set();
+  txs.forEach(t=>{ if(!t.id || ids.has(t.id)) t.id = newId(); ids.add(t.id); });
+  try{ localStorage.setItem("fin:atm","1"); }catch(e){}
+}
+
+migrate(); save();
 
 /* ---------------- import ---------------- */
 async function handleFile(file){
@@ -212,28 +316,32 @@ async function handleFile(file){
       const wb = XLSX.read(await file.arrayBuffer());
       parsed = rowsToTx(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true}));
     } else if(name.endsWith(".csv")||name.endsWith(".txt")||name.endsWith(".tsv")){
-      const text = await file.text();
-      const delim = (text.match(/\t/g)||[]).length > (text.match(/;/g)||[]).length ? "\t" : ";";
-      parsed = rowsToTx(text.split(/\r?\n/).map(l=>l.split(delim)));
+      const text = decodeText(await file.arrayBuffer());
+      parsed = rowsToTx(parseCSV(text, detectDelim(text)));
     } else if(name.endsWith(".json")){
       const data = JSON.parse(await file.text());
-      if(data.cats && data.txs){ cats=data.cats; txs=data.txs; save(); month=null; msg={ok:true,text:"Záloha obnovená."}; render(); return; }
+      if(data.cats && data.txs){ cats=data.cats; txs=data.txs; migrate(true); save(); month=null; msg={ok:true,text:"Záloha obnovená."}; render(); return; }
       throw new Error("Toto nie je záloha z tejto appky.");
     } else {
       throw new Error("Podporované formáty: XLSX, XLS, CSV, TXT a JSON záloha. PDF funguje len vo verzii v Claude.");
     }
     if(!parsed.length) throw new Error("Vo výpise sa nenašli žiadne transakcie – skús Excel alebo CSV export z internet bankingu.");
-    const seen = new Set(txs.map(t=>`${t.date}|${t.amount}|${t.desc}`));
+    // Duplikát = rovnaká transakcia, ktorá už je v pamäti. Ak má výpis dve rovnaké platby v ten istý deň
+    // (napr. 2× káva za 2,50 €), sú to dve platby: preskočí sa len toľko kusov, koľko ich už v pamäti je.
+    const key = t=>`${t.date}|${t.amount}|${t.desc}`;
+    const have = new Map();
+    for(const t of txs){ const k=key(t); have.set(k,(have.get(k)||0)+1); }
     let dup=0; const fresh=[];
     for(const t of parsed){
-      const k=`${t.date}|${t.amount}|${t.desc}`;
-      if(seen.has(k)){dup++;continue;}
-      seen.add(k); fresh.push(t);
+      const k=key(t), n=have.get(k)||0;
+      if(n>0){ have.set(k,n-1); dup++; continue; }
+      fresh.push(t);
     }
     txs = txs.concat(fresh); save();
     const unc = fresh.filter(t=>t.catId==="nezaradene").length;
-    msg={ok:true,text:`Načítaných ${fresh.length} transakcií`+(dup?`, ${dup} duplicitných preskočených`:"")+(unc?`. ${unc} nezaradených – priraď ich v Transakciách.`:".")};
-    if(fresh.length){ month=fresh[0].date.slice(0,7); tab="prehlad"; }
+    msg={ok:true,text:`Načítaných ${fresh.length} transakcií`+(dup?`, ${dup} duplicitných preskočených`:"")+(unc?`. ${unc} nezaradených – priraď ich v Transakciách.`:"."),
+         action: unc ? {label:"Zobraziť nezaradené", call:"act.filter('nezaradene')"} : null};
+    if(fresh.length){ month=fresh.map(t=>t.date).sort().pop().slice(0,7); tab="prehlad"; }
   }catch(e){ msg={ok:false,text:e.message||"Súbor sa nepodarilo spracovať."}; }
   render();
 }
@@ -254,15 +362,17 @@ window.act = {
   delTx(id){ txs=txs.filter(t=>t.id!==id); save(); render(); },
   rule(id){
     const t=txs.find(x=>x.id===id); if(!t) return;
-    const word = t.desc.split("·")[0].trim().split(/\s+/).slice(0,2).join(" ").toLowerCase();
+    if(t.catId==="nezaradene"){ msg={ok:false,text:"Najprv vyber transakcii kategóriu, potom ju 🪄 zapamätaj."}; render(); return; }
+    const word = norm(t.desc.split("·")[0]).trim().split(/\s+/).slice(0,2).join(" ");
     if(!word) return;
     const c = cats.find(c=>c.id===t.catId);
     if(c && !c.keywords.includes(word)) c.keywords.push(word);
-    txs.forEach(x=>{ if(x.catId==="nezaradene" && x.desc.toLowerCase().includes(word)) x.catId=t.catId; });
+    txs.forEach(x=>{ if(x.catId==="nezaradene" && kwMatch(norm(x.desc),word)) x.catId=t.catId; });
     save(); msg={ok:true,text:`Pravidlo „${word}" pridané do kategórie ${c?c.name:""}.`}; render();
   },
-  filter(cid){ filterCat=cid; tab="transakcie"; render(); },
-  filterMonth(m,cid){ month=m; filterCat=cid; tab="transakcie"; render(); },
+  filter(cid){ filterCat=cid; tab="transakcie"; msg=null; render(); },
+  filterMonth(m,cid){ month=m; filterCat=cid; tab="transakcie"; msg=null; render(); },
+  dismiss(){ msg=null; render(); },
   clearFilter(){ filterCat=null; render(); },
   addCat(){
     const nm = document.getElementById("ncName").value.trim();
@@ -334,12 +444,12 @@ function render(){
   if(tab==="prehlad"){
     html = !txs.length ? emptyHtml : `<div class="fade">
       <div class="cards">
-        ${[["Príjmy",income,"var(--green)"],["Výdavky",expense,"var(--red)"],["Rozdiel",saldo,saldo>=0?"var(--green)":"var(--red)"],["Presuny na sporenie",-transfer,"var(--amber)"]]
+        ${[["Príjmy",income,"var(--green)"],["Výdavky",expense,"var(--red)"],["Rozdiel",saldo,saldo>=0?"var(--green)":"var(--red)"],["Presuny na sporenie",0-transfer,"var(--amber)"]]
           .map(([l,v,c])=>`<div class="kcard"><div class="l">${l}</div><div class="v num" style="color:${c}">${fmt(v)}</div></div>`).join("")}
       </div>
-      ${expense>0?`<div class="ribbon">${list.map(({c,sum})=>`<div title="${esc(c.name)}: ${fmt(sum)}" style="width:${sum/expense*100}%;background:${c.color}" onclick="act.filter('${c.id}')"></div>`).join("")}</div>
+      ${expense>0?`<div class="ribbon">${list.map(({c,sum})=>`<div title="${esc(c.name)}: ${fmt(sum)}" style="width:${sum/expense*100}%;background:${c.color}" onclick="act.filter(${jsArg(c.id)})"></div>`).join("")}</div>
       <div class="hint">Klikni na farbu alebo kategóriu a uvidíš jej transakcie.</div>`:""}
-      ${list.map(({c,sum,count})=>`<button class="catrow" onclick="act.filter('${c.id}')">
+      ${list.map(({c,sum,count})=>`<button class="catrow" onclick="act.filter(${jsArg(c.id)})">
         <span class="dot" style="background:${c.color}"></span>
         <span style="font-weight:600;flex-shrink:0">${esc(c.name)}</span>
         <span style="font-size:12px;color:var(--dim);flex-shrink:0">${count}×</span>
@@ -367,11 +477,11 @@ function render(){
           <span class="d num">${t.date.slice(8,10)}.${t.date.slice(5,7)}.</span>
           <span class="desc" title="${esc(t.desc)}">${esc(t.desc)}</span>
           <span class="amt num" style="color:${t.amount>0?"var(--green)":"var(--text)"}">${fmt(t.amount)}</span>
-          <select style="color:${c.color}" onchange="act.setCat('${t.id}',this.value)">
+          <select style="color:${c.color}" onchange="act.setCat(${jsArg(t.id)},this.value)">
             ${cats.map(x=>`<option value="${x.id}" ${x.id===t.catId?"selected":""}>${esc(x.name)}</option>`).join("")}
           </select>
-          <button class="ico" title="Zapamätať: obchod vždy do tejto kategórie" onclick="act.rule('${t.id}')">🪄</button>
-          <button class="ico plain" title="Vymazať" onclick="act.delTx('${t.id}')">🗑️</button>
+          <button class="ico" title="Zapamätať: obchod vždy do tejto kategórie" onclick="act.rule(${jsArg(t.id)})">🪄</button>
+          <button class="ico plain" title="Vymazať" onclick="act.delTx(${jsArg(t.id)})">🗑️</button>
         </div>`;
       }).join("")}
     </div>`;
@@ -391,7 +501,7 @@ function render(){
           </div>
           <input type="text" id="ecKw" value="${esc(c.keywords.join(", "))}" placeholder="kľúčové slová oddelené čiarkou" style="width:100%;margin-bottom:8px;font-size:13px;">
           <div style="display:flex;gap:8px;">
-            <button class="primary" style="background:var(--green);padding:8px 14px;font-size:13px;" onclick="act.saveEdit('${c.id}')">✓ Uložiť</button>
+            <button class="primary" style="background:var(--green);padding:8px 14px;font-size:13px;" onclick="act.saveEdit(${jsArg(c.id)})">✓ Uložiť</button>
             <button class="ghost" onclick="act.cancelEdit()">Zrušiť</button>
           </div>
         </div>` : `<div class="catedit"><div class="row">
@@ -399,8 +509,8 @@ function render(){
           <span style="font-weight:600;font-size:14px;">${esc(c.name)}</span>
           ${c.type!=="expense"?`<span class="tag">${c.type==="income"?"príjem":"presuny – mimo výdavkov"}</span>`:""}
           <span class="kw">${c.keywords.length?esc(c.keywords.join(", ")):"bez pravidiel"}</span>
-          <button class="ico" onclick="act.edit('${c.id}')" aria-label="Upraviť">✏️</button>
-          ${!["nezaradene","prijem"].includes(c.id)?`<button class="ico plain" onclick="act.delCat('${c.id}')" aria-label="Vymazať">🗑️</button>`:""}
+          <button class="ico" onclick="act.edit(${jsArg(c.id)})" aria-label="Upraviť">✏️</button>
+          ${!["nezaradene","prijem"].includes(c.id)?`<button class="ico plain" onclick="act.delCat(${jsArg(c.id)})" aria-label="Vymazať">🗑️</button>`:""}
         </div></div>`).join("")}
       <div style="display:flex;gap:10px;margin-top:20px;flex-wrap:wrap;">
         <button class="ghost" onclick="act.backup()">💾 Zálohovať dáta do súboru</button>
@@ -418,12 +528,15 @@ function render(){
         <small>Excel alebo CSV export z internet bankingu. Duplicitné transakcie sa preskočia, výpisy sa môžu prekrývať. Sem nahráš aj JSON zálohu. PDF čítanie funguje len vo verzii appky v Claude.</small>
         <input type="file" id="fileIn" accept=".xlsx,.xls,.csv,.txt,.tsv,.json" style="display:none">
       </label>
-      ${msg?`<div class="msg ${msg.ok?"ok":"err"}">${esc(msg.text)}</div>`:""}
       ${txs.length?`<div class="hint" style="margin-top:14px;">V pamäti: ${txs.length} transakcií za ${months.length} ${months.length===1?"mesiac":months.length<5?"mesiace":"mesiacov"}.</div>`:""}
     </div>`;
   }
 
-  document.getElementById("view").innerHTML = html;
+  const msgHtml = msg ? `<div class="msg ${msg.ok?"ok":"err"}" style="margin:0 0 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+      <span style="flex:1 1 200px">${esc(msg.text)}</span>
+      ${msg.action?`<button class="ghost" onclick="${esc(msg.action.call)}">${esc(msg.action.label)}</button>`:""}
+      <button class="ico plain" onclick="act.dismiss()" aria-label="Zavrieť">✕</button></div>` : "";
+  document.getElementById("view").innerHTML = msgHtml + html;
   const tr = document.querySelector(".trend");
   if(tr) tr.scrollLeft = tr.scrollWidth; // vybraný mesiac je vpravo, nech je vidno
   const fi = document.getElementById("fileIn");
