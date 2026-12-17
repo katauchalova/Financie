@@ -58,6 +58,21 @@
   .kw{font-size:12px; color:var(--dim); flex:1; min-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
   .tag{font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:6px; padding:2px 7px;}
   input[type=color]{width:42px; height:38px; background:var(--card2); border:1px solid var(--line); border-radius:9px; padding:3px; cursor:pointer;}
+  .trend{overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:14px; margin-bottom:10px;}
+  .trend table{border-collapse:collapse; width:100%; font-size:13px;}
+  .trend th,.trend td{padding:8px 9px; text-align:right; white-space:nowrap; border-bottom:1px solid var(--line);}
+  .trend tr:last-child td{border-bottom:none;}
+  .trend th{font-size:12px; font-weight:600; color:var(--dim); background:var(--card2);}
+  .trend th.cur{color:var(--amber);}
+  .trend th:first-child,.trend td:first-child{text-align:left; position:sticky; left:0; background:var(--card); z-index:1;}
+  .trend th:first-child{background:var(--card2);}
+  .trend tr.tot td{font-weight:700; background:var(--card2);}
+  .trend tr.tot td:first-child{background:var(--card2);}
+  .trend td.cell{cursor:pointer;}
+  .trend td.cell:hover{background:var(--card2);}
+  .trend td.cur{background:#E3A24A0D;}
+  .trend .chg{display:block; font-size:11px; font-weight:500; margin-top:2px;}
+  .up{color:var(--red);} .down{color:var(--green);} .flat{color:var(--dim);}
   .empty{background:var(--card); border:1px solid var(--line); border-radius:18px; padding:38px 20px; text-align:center;}
   .fade{animation:fi .3s ease;}
   @keyframes fi{from{opacity:0; transform:translateY(4px);} to{opacity:1; transform:none;}}
@@ -72,6 +87,7 @@
   </header>
   <nav id="tabs">
     <button data-t="prehlad" class="on">📊 Prehľad</button>
+    <button data-t="trendy">📈 Trendy</button>
     <button data-t="transakcie">📋 Transakcie</button>
     <button data-t="kategorie">🏷️ Kategórie</button>
     <button data-t="import">📥 Import</button>
@@ -355,6 +371,7 @@ window.act = {
     save(); msg={ok:true,text:`Pravidlo „${word}" pridané do kategórie ${c?c.name:""}.`}; render();
   },
   filter(cid){ filterCat=cid; tab="transakcie"; msg=null; render(); },
+  filterMonth(m,cid){ month=m; filterCat=cid; tab="transakcie"; msg=null; render(); },
   dismiss(){ msg=null; render(); },
   clearFilter(){ filterCat=null; render(); },
   addCat(){
@@ -443,6 +460,10 @@ function render(){
     </div>`;
   }
 
+  if(tab==="trendy"){
+    html = !txs.length ? emptyHtml : trendsHtml(month, byId);
+  }
+
   if(tab==="transakcie"){
     const shown = mtx.filter(t=>!filterCat||t.catId===filterCat);
     html = `<div class="fade">
@@ -516,8 +537,79 @@ function render(){
       ${msg.action?`<button class="ghost" onclick="${esc(msg.action.call)}">${esc(msg.action.label)}</button>`:""}
       <button class="ico plain" onclick="act.dismiss()" aria-label="Zavrieť">✕</button></div>` : "";
   document.getElementById("view").innerHTML = msgHtml + html;
+  const tr = document.querySelector(".trend");
+  if(tr) tr.scrollLeft = tr.scrollWidth; // vybraný mesiac je vpravo, nech je vidno
   const fi = document.getElementById("fileIn");
   if(fi) fi.onchange = e => { if(e.target.files[0]) handleFile(e.target.files[0]); e.target.value=""; };
+}
+/* ---------------- trendy ---------------- */
+const TREND_MONTHS = 6;
+const MN_DAT = ["januáru","februáru","marcu","aprílu","máju","júnu","júlu","augustu","septembru","októbru","novembru","decembru"];
+function prevYm(ym){ let y=+ym.slice(0,4), m=+ym.slice(5,7)-1; if(!m){m=12;y--;} return `${y}-${String(m).padStart(2,"0")}`; }
+// Výdavky jedného mesiaca po kategóriách – rovnaká logika ako Prehľad (presuny a kladné sumy sa nerátajú).
+function monthSpend(ym, byId){
+  const byCat={}; let total=0, has=false, last="";
+  for(const t of txs){
+    if(t.date.slice(0,7)!==ym) continue;
+    has=true; if(t.date>last) last=t.date;
+    const c = byId[t.catId]||byId["nezaradene"];
+    if(c.type==="transfer" || t.amount>=0) continue;
+    byCat[c.id]=(byCat[c.id]||0)-t.amount; total-=t.amount;
+  }
+  return {byCat,total,has,last};
+}
+function chgHtml(cur, prev){
+  if(prev==null) return `<span class="chg flat">–</span>`;
+  const d = cur-prev;
+  if(Math.abs(d)<0.005) return `<span class="chg flat">±0</span>`;
+  const cls = d>0?"up":"down", arrow = d>0?"▲":"▼";
+  const pct = prev>0 ? ` · ${d>0?"+":"−"}${Math.abs(d/prev*100).toFixed(0)} %` : " · nové";
+  return `<span class="chg ${cls}">${arrow} ${fmt(Math.abs(d))}${pct}</span>`;
+}
+function trendsHtml(endYm, byId){
+  // Súvislé kalendárne mesiace končiace vybraným mesiacom (+ jeden navyše pre porovnanie prvého stĺpca).
+  const yms=[endYm]; while(yms.length<TREND_MONTHS+1) yms.unshift(prevYm(yms[0]));
+  const data = Object.fromEntries(yms.map(m=>[m,monthSpend(m,byId)]));
+  let start=1; while(start<yms.length-1 && !data[yms[start]].has) start++; // bez prázdnych mesiacov pred prvým výpisom
+  const cols = yms.slice(start);
+  const latest = txs.reduce((a,t)=>t.date>a?t.date:a,"");
+  const lastDay = ym => new Date(+ym.slice(0,4), +ym.slice(5,7), 0).getDate();
+  const partial = ym => ym===latest.slice(0,7) && +latest.slice(8,10) < lastDay(ym)-2;
+  const prevOf = (ym,getter) => { const p=data[prevYm(ym)]; return p&&p.has ? getter(p) : null; };
+
+  const ids = new Set(); cols.forEach(m=>Object.keys(data[m].byCat).forEach(id=>ids.add(id)));
+  const rows = [...ids].map(id=>byId[id]||byId["nezaradene"])
+    .filter((c,i,a)=>a.indexOf(c)===i)
+    .sort((a,b)=>(data[endYm].byCat[b.id]||0)-(data[endYm].byCat[a.id]||0) || (data[prevYm(endYm)]?.byCat[b.id]||0)-(data[prevYm(endYm)]?.byCat[a.id]||0));
+
+  const cell = (m, cur, prev, cid) => {
+    if(!data[m].has) return `<td class="flat">bez dát</td>`;
+    const on = cid ? ` onclick="act.filterMonth('${m}','${cid}')"` : "";
+    return `<td class="num ${cid?"cell":""} ${m===endYm?"cur":""}"${on}>${cur?fmt(cur):"–"}${chgHtml(cur,prev)}</td>`;
+  };
+  const end = data[endYm], prevEnd = data[prevYm(endYm)];
+  let summary = "";
+  if(end.has && prevEnd && prevEnd.has){
+    const moves = rows.map(c=>({c,d:(end.byCat[c.id]||0)-(prevEnd.byCat[c.id]||0)})).filter(x=>Math.abs(x.d)>=0.005);
+    const up = moves.filter(x=>x.d>0).sort((a,b)=>b.d-a.d)[0], down = moves.filter(x=>x.d<0).sort((a,b)=>a.d-b.d)[0];
+    const totD = end.total-prevEnd.total;
+    summary = `<div class="cards">
+      <div class="kcard"><div class="l">Výdavky oproti ${MN_DAT[+prevYm(endYm).slice(5,7)-1]}${partial(endYm)?" (mesiac ešte nie je celý)":""}</div><div class="v num ${totD>0?"up":totD<0?"down":"flat"}">${totD>0?"+":totD<0?"−":""}${fmt(Math.abs(totD))}</div></div>
+      ${up?`<div class="kcard"><div class="l">Najviac narástlo</div><div class="v" style="font-size:15px">${esc(up.c.name)}</div><div class="num up" style="font-size:13px">+${fmt(up.d)}</div></div>`:""}
+      ${down?`<div class="kcard"><div class="l">Najviac kleslo</div><div class="v" style="font-size:15px">${esc(down.c.name)}</div><div class="num down" style="font-size:13px">−${fmt(-down.d)}</div></div>`:""}
+    </div>`;
+  }
+  return `<div class="fade">
+    ${summary}
+    <div class="trend"><table>
+      <thead><tr><th>Kategória</th>${cols.map(m=>`<th class="${m===endYm?"cur":""}">${mLabel(m)}${partial(m)?" *":""}</th>`).join("")}</tr></thead>
+      <tbody>
+        <tr class="tot"><td>Výdavky spolu</td>${cols.map(m=>cell(m, data[m].total, prevOf(m,p=>p.total), null)).join("")}</tr>
+        ${rows.map(c=>`<tr><td><span class="dot" style="display:inline-block;vertical-align:-1px;margin-right:7px;background:${c.color}"></span>${esc(c.name)}</td>${cols.map(m=>cell(m, data[m].byCat[c.id]||0, prevOf(m,p=>p.byCat[c.id]||0), c.id)).join("")}</tr>`).join("")}
+      </tbody>
+    </table></div>
+    <div class="hint">Pod sumou je zmena oproti predchádzajúcemu mesiacu: <span class="up">▲ viac</span>, <span class="down">▼ menej</span>. Klikni na sumu a uvidíš jej transakcie. Mesiac vyberieš hore vpravo.${cols.some(partial)?" * Mesiac ešte nie je celý vo výpise, porovnanie je zatiaľ neúplné.":""}${cols.some(m=>!data[m].has)?" „bez dát“ znamená, že za mesiac nie je nahraný výpis.":""}</div>
+  </div>`;
 }
 render();
 </script>
